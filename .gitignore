@@ -1,0 +1,22 @@
+# Données et volumes
+data/
+*.db
+*.sqlite
+*.log
+
+# Environnement
+.env
+docker-compose.override.yml
+
+# Secrets
+secrets/
+*.key
+*.pem
+*.crt
+credentials/
+
+# Backup
+backup/
+*.tar.gz
+*.sql
+*.dump
