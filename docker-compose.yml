@@ -1,54 +1,44 @@
-version: '3.8'
+networks:
+  monitoring_network:
+    name: monitoring_network
+    external: true
 
-# Nom du projet pour éviter les conflits
-name: tools-monitoring
+volumes:
+  prometheus_data:
+    name: prometheus_storage_data
+  grafana_data:
+    name: grafana_config_data
+  portainer_data:
+    name: portainer_data
+  vault_data:
+    name: vault_data
+  ubiquiti_data:
+    name: ubiquiti_data
+  postgres_data:
+    name: postgres_data
+  redis_data:
+    name: redis_data
+  redisinsight_data:
+    name: redisinsight_data
+  nginx_data:
+    name: nginx_data
+  nginx_letsencrypt:
+    name: nginx_letsencrypt
 
 services:
+
+#### MONITORING PROMETHEUS + GRAFANA ####
   prometheus:
     image: prom/prometheus:v2.48.1
     container_name: tools-prometheus-prod
     restart: unless-stopped
-    user: "1000:1000"
+    ports:
+      - "9090:9090"
     volumes:
+      - prometheus_data:/prometheus
       - ./config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ./data/prometheus:/prometheus
-    command:
-      - '--config.file=/etc/prometheus/prometheus.yml'
-      - '--storage.tsdb.path=/prometheus'
-      - '--storage.tsdb.retention.time=90d'
-      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
-      - '--web.console.templates=/usr/share/prometheus/consoles'
-    ports:
-      - '9090:9090'
     networks:
       - monitoring_network
-    labels:
-      com.monitoring.service: "prometheus"
-      com.monitoring.category: "tools"
-
-  node-exporter:
-    image: prom/node-exporter:v1.7.0
-    container_name: tools-node-exporter-prod
-    restart: unless-stopped
-    volumes:
-      - /proc:/host/proc:ro
-      - /sys:/host/sys:ro
-      - /:/rootfs:ro
-      - /etc/hostname:/etc/nodename:ro
-    command:
-      - '--path.procfs=/host/proc'
-      - '--path.rootfs=/rootfs'
-      - '--path.sysfs=/host/sys'
-      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
-      - '--collector.netclass.ignored-devices=^(veth.*|br.*|docker.*|lo)$$'
-      - '--collector.netdev.device-exclude=^(veth.*|br.*|docker.*|lo)$$'
-    ports:
-      - '9100:9100'
-    networks:
-      - monitoring_network
-    labels:
-      com.monitoring.service: "node-exporter"
-      com.monitoring.category: "tools"
 
   grafana:
     image: grafana/grafana-oss:10.2.3
@@ -75,21 +65,210 @@ services:
       - monitoring_network
     depends_on:
       - prometheus
+
+####----------------------------------------------------------------####
+#### UI MONITORING DOCKER ####
+  portainer:
+    image: portainer/portainer-ce:latest
+    container_name: tools-portainer-prod
+    restart: unless-stopped
+    ports:
+      - "9443:9443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - portainer_data:/data
+    environment:
+      - PORTAINER_ADMIN_PASSWORD=${PORTAINER_ADMIN_PASSWORD}
+    networks:
+      - monitoring_network
+
+####----------------------------------------------------------------####
+  vault:
+    image: hashicorp/vault:latest
+    container_name: tools-vault-prod
+    restart: unless-stopped
+    ports:
+      - "8200:8200"
+    cap_add:
+      - IPC_LOCK
+    volumes:
+      - vault_data:/vault/file
+    networks:
+      - monitoring_network
+    environment:
+      - VAULT_DEV_ROOT_TOKEN_ID=root${REDIS_PASSWORD}
+    command: server -dev -dev-listen-address=0.0.0.0:8200
+
+####--------------------------------------------------------------####
+#### INFRA RESEAU #### 
+  unifi:
+    image: linuxserver/unifi-controller:latest
+    container_name: tools-unifi-prod
+    restart: unless-stopped
+    ports:
+      - "8081:8080"
+      - "8443:8443"
+      - "3478:3478/udp"
+      - "10001:10001/udp"
+    volumes:
+      - ubiquiti_data:/config
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Europe/Paris
+    networks:
+      - monitoring_network
+
+####--------------------------------------------------------------####
+#### OUTILS SCRAPING MONITORING ####
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:latest
+    container_name: tools-cadvisor-prod
+    restart: unless-stopped
+    privileged: true
+    ports:
+      - "8082:8080"
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    networks:
+      - monitoring_network
+
+  node-exporter:
+    image: prom/node-exporter:latest
+    container_name: tools-node-exporter-prod
+    restart: unless-stopped
+    command:
+      - '--path.rootfs=/host'
+    pid: host
+    ports:
+      - "9100:9100"
+    volumes:
+      - '/:/host:ro,rslave'
+    networks:
+      - monitoring_network
+
+####-------------------------------------------------------------####
+#### DATABASE POSTGRES SQL ####
+  postgres:
+    image: postgres:16-alpine
+    container_name: tools-postgres-prod
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-admin}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-${REDIS_PASSWORD}}
+      - POSTGRES_DB=infra
+    networks:
+      - monitoring_network
     labels:
-      com.monitoring.service: "grafana"
-      com.monitoring.category: "tools"
+      com.monitoring.service: "postgres"
 
-networks:
-  monitoring_network:
-    name: monitoring_network
-    driver: bridge
-    ipam:
-      driver: default
-      config:
-        - subnet: 172.20.0.0/24
+#### UI DATABSE ####
+  adminer:
+    image: adminer:latest
+    container_name: tools-adminer-prod
+    restart: unless-stopped
+    ports:
+      - "8083:8080"
+    environment:
+      - ADMINER_DEFAULT_SERVER=postgres
+      - ADMINER_DESIGN=dracula
+    networks:
+      - monitoring_network
+    depends_on:
+      - postgres
+    labels:
+      com.monitoring.service: "adminer"
 
-volumes:
-  prometheus_data:
-    name: prometheus_storage_data
-  grafana_data:
-    name: grafana_config_data
+#### SCRAPING MONITORING DATABASE ####
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:latest
+    container_name: tools-postgres-exporter-prod
+    restart: unless-stopped
+    ports:
+      - "9187:9187"
+    environment:
+      - DATA_SOURCE_NAME=postgresql://admin:${REDIS_PASSWORD}@postgres:5432/infra?sslmode=disable
+    networks:
+      - monitoring_network
+    depends_on:
+      - postgres
+    labels:
+      com.monitoring.service: "postgres-exporter"
+
+####-----------------------------------------------------------####
+#### REDIS CACHE ####
+  redis:
+    image: redis:7-alpine
+    container_name: tools-redis-prod
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}
+    networks:
+      - monitoring_network
+    labels:
+      com.monitoring.service: "redis"
+
+#### SCRAPING REDIS MONITORING ####
+  redis-exporter:
+    image: oliver006/redis_exporter:latest
+    container_name: tools-redis-exporter-prod
+    restart: unless-stopped
+    ports:
+      - "9121:9121"
+    environment:
+      - REDIS_ADDR=redis://redis:6379
+      - REDIS_PASSWORD=${REDIS_PASSWORD}
+    networks:
+      - monitoring_network
+    depends_on:
+      - redis
+    labels:
+      com.monitoring.service: "redis-exporter"
+
+#### UI REDIS ####
+  redisinsight:
+    image: redis/redisinsight:latest
+    container_name: tools-redisinsight-prod
+    restart: unless-stopped
+    ports:
+      - "8084:5540"
+    volumes:
+      - redisinsight_data:/data
+    networks:
+      - monitoring_network
+    depends_on:
+      - redis
+    labels:
+      com.monitoring.service: "redisinsight"
+
+####-------------------------------------------------------------####
+#### NGINX PROXY MANAGER SSL+DNS ####
+  nginx-proxy-manager:
+    image: jc21/nginx-proxy-manager:latest
+    container_name: tools-nginx-proxy-manager-prod
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "81:81"
+      - "443:443"
+    volumes:
+      - nginx_data:/data
+      - nginx_letsencrypt:/etc/letsencrypt
+    environment:
+      - DB_SQLITE_FILE=/data/database.sqlite
+    networks:
+      - monitoring_network
+    labels:
+      com.monitoring.service: "nginx-proxy-manager"
+
+
